@@ -1,0 +1,193 @@
+{
+  "name": "RAG-CHATBOT PER-USER FULL (Debug)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "index-files"
+      },
+      "id": "Webhook_Index",
+      "name": "Webhook - Index Files",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 50]
+    },
+    {
+      "parameters": {
+        "functionCode": "console.log('📥 Incoming index-files webhook:', $json);\nif (!$json.files || $json.files.length === 0) {\n  console.log('⚠️ No files provided');\n  return [];\n}\nreturn $json.files.map(f => ({\n  userId: $json.userInfo.sub,\n  accessToken: $json.accessToken,\n  fileId: f.id,\n  fileName: f.name\n}));"
+      },
+      "id": "Prep_File_List",
+      "name": "Prepare File List",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [500, 50]
+    },
+    {
+      "parameters": {
+        "authentication": "none",
+        "url": "={{`https://www.googleapis.com/drive/v3/files/${$json.fileId}?alt=media`}}",
+        "options": {},
+        "headers": {
+          "Authorization": "={{`Bearer ${$json.accessToken}`}}"
+        }
+      },
+      "id": "Download_File",
+      "name": "Download File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 2,
+      "position": [750, 50]
+    },
+    {
+      "parameters": {
+        "functionCode": "console.log('📄 Downloaded file:', $json.fileName, 'size:', ($json.data || $json.body || '').length);\nconst text = $json.data || $json.body || '';\nconst chunks = [];\nfor (let i = 0; i < text.length; i += 1000) {\n  chunks.push({\n    userId: $json.userId,\n    fileId: $json.fileId,\n    fileName: $json.fileName,\n    text: text.slice(i, i + 1000)\n  });\n}\nconsole.log('✂️ Split into', chunks.length, 'chunks');\nreturn chunks;"
+      },
+      "id": "Chunk_Text",
+      "name": "Chunk Text",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1000, 50]
+    },
+    {
+      "parameters": {
+        "operation": "embed",
+        "text": "={{$json.text}}",
+        "model": "embed-multilingual-v2.0"
+      },
+      "id": "Cohere_Embed",
+      "name": "Cohere Embed",
+      "type": "n8n-nodes-base.cohere",
+      "typeVersion": 1,
+      "credentials": {
+        "cohereApi": ""
+      },
+      "position": [1250, 50]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "collection": "={{`docs_${$json.userId}`}}",
+        "fields": "text, embedding, metadata",
+        "metadata": "={{ { fileId: $json.fileId, fileName: $json.fileName } }}"
+      },
+      "id": "Vector_Insert",
+      "name": "Vector DB Insert",
+      "type": "n8n-nodes-base.vectorStorePostgres",
+      "typeVersion": 1,
+      "credentials": {
+        "postgres": ""
+      },
+      "position": [1500, 50]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "chat"
+      },
+      "id": "Webhook_Chat",
+      "name": "Webhook - Chat",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "embed",
+        "text": "={{$json.chatInput}}",
+        "model": "embed-multilingual-v2.0"
+      },
+      "id": "Cohere_Embed_Query",
+      "name": "Cohere Embed Query",
+      "type": "n8n-nodes-base.cohere",
+      "typeVersion": 1,
+      "credentials": {
+        "cohereApi": ""
+      },
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "collection": "={{`docs_${$json.userInfo.sub}`}}",
+        "embedding": "={{$json.embedding}}",
+        "limit": 5
+      },
+      "id": "Vector_Search",
+      "name": "Vector DB Search",
+      "type": "n8n-nodes-base.vectorStorePostgres",
+      "typeVersion": 1,
+      "credentials": {
+        "postgres": ""
+      },
+      "position": [750, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "console.log('🔍 Query:', $json.chatInput);\nconsole.log('📚 Retrieved docs:', $json.documents ? $json.documents.length : 0);\nreturn [$json];"
+      },
+      "id": "Log_Query_Result",
+      "name": "Log Query Result",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "text": "={{$json.chatInput}}",
+        "documents": "={{$json.documents}}",
+        "model": "command-xlarge-nightly"
+      },
+      "id": "Cohere_Generate",
+      "name": "Cohere Generate",
+      "type": "n8n-nodes-base.cohere",
+      "typeVersion": 1,
+      "credentials": {
+        "cohereApi": ""
+      },
+      "position": [1100, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ { \"answer\": $json.text, \"sources\": $json.documents } }"
+      },
+      "id": "Respond_Chat",
+      "name": "Respond - Chat",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1350, 300]
+    }
+  ],
+  "connections": {
+    "Webhook - Index Files": {
+      "main": [[{ "node": "Prepare File List", "type": "main", "index": 0 }]]
+    },
+    "Prepare File List": {
+      "main": [[{ "node": "Download File", "type": "main", "index": 0 }]]
+    },
+    "Download File": {
+      "main": [[{ "node": "Chunk Text", "type": "main", "index": 0 }]]
+    },
+    "Chunk Text": {
+      "main": [[{ "node": "Cohere Embed", "type": "main", "index": 0 }]]
+    },
+    "Cohere Embed": {
+      "main": [[{ "node": "Vector DB Insert", "type": "main", "index": 0 }]]
+    },
+    "Webhook - Chat": {
+      "main": [[{ "node": "Cohere Embed Query", "type": "main", "index": 0 }]]
+    },
+    "Cohere Embed Query": {
+      "main": [[{ "node": "Vector DB Search", "type": "main", "index": 0 }]]
+    },
+    "Vector DB Search": {
+      "main": [[{ "node": "Log Query Result", "type": "main", "index": 0 }]]
+    },
+    "Log Query Result": {
+      "main": [[{ "node": "Cohere Generate", "type": "main", "index": 0 }]]
+    },
+    "Cohere Generate": {
+      "main": [[{ "node": "Respond - Chat", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": true
+}
